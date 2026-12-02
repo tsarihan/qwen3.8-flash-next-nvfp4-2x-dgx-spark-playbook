@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
-"""Verify local NVFP4 snapshot against HuggingFace LFS sha256 checksums."""
+"""Verify local NVFP4 snapshot against HuggingFace LFS sha256 checksums.
+
+Defaults to the NVIDIA checkpoint (see README, "Which NVFP4 checkpoint"); point
+QWEN38FN_REPO / QWEN38FN_LOCAL elsewhere to verify e.g. the RadixArk build.
+"""
 import hashlib, os, sys
 from huggingface_hub import HfApi
 
-REPO = "RadixArk/Qwen3.8-Flash-Next-NVFP4"
-LOCAL = "/data/models/qwen3.8-flash-next-nvfp4"
+REPO = os.environ.get("QWEN38FN_REPO", "nvidia/Qwen3.8-Flash-Next-NVFP4")
+LOCAL = os.environ.get("QWEN38FN_LOCAL", "/data/models/qwen38fn-nvfp4-nvidia")
 
 api = HfApi()
 tree = list(api.list_repo_tree(REPO, recursive=True, expand=True))

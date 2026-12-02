@@ -7,16 +7,20 @@ S1=tsarihan@192.168.8.10   # node-rank 0, the API head
 S2=tsarihan@192.168.8.11   # node-rank 1
 SSH="ssh -o BatchMode=yes -o ConnectTimeout=10"
 
-# Only these container names are ever torn down. Everything else on the nodes
-# (qdrant, postgres, open-webui, ollama, etc.) is left untouched.
-MANAGED="qwen38fn-nvidia glm53-nvfp4-vllm dsv4-anemll dsv4-0731-official deepseek-v4-flash-vllm-dspark-1"
+# Only these container name PREFIXES are ever touched. Everything else on the nodes
+# (qdrant, postgres, open-webui, ollama, etc.) is left untouched. Launchers name each
+# container qwen38fn-nvidia-<stamp>, so the match is prefix-wide.
+PATTERN='^(qwen38fn-nvidia|glm53-nvfp4-vllm|dsv4-anemll|dsv4-0731-official|deepseek-v4-flash-vllm-dspark-1)'
+
 
 say(){ echo "[$(date +%H:%M:%S)] $*"; }
 
 teardown(){
-  say "tearing down managed model containers on both nodes"
+  # named + kept containers (owner rule): STOP only, never remove. A later switch
+  # launches a fresh stamp-named container; the stopped ones stay as evidence.
+  say "stopping managed model containers on both nodes (kept, never removed)"
   for H in "$S1" "$S2"; do
-    $SSH "$H" "for c in $MANAGED; do sudo docker rm -f \$c >/dev/null 2>&1 || true; done"
+    $SSH "$H" "for c in \$(docker ps --format '{{.Names}}' | grep -E '$PATTERN'); do sudo docker stop -t 60 \$c >/dev/null 2>&1 || true; done"
   done
   # wait for unified memory to actually come back before launching the next model
   for i in $(seq 1 60); do

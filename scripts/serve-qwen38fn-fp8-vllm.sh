@@ -44,7 +44,8 @@ case "$NODE_RANK" in
   1) HOST_IP=192.168.101.15 ;;
 esac
 
-docker rm -f "$NAME" >/dev/null 2>&1 || true
+# named + kept containers (owner rule): never rm; refuse if the NAME exists.
+docker inspect "$NAME" >/dev/null 2>&1 && { echo "container $NAME exists - refusing (never rm); pick a unique NAME"; exit 1; }
 
 CMD="vllm serve /model \
   --served-model-name qwen3.8-flash-next-fp8 \

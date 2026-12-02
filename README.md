@@ -1,7 +1,10 @@
 # Qwen3.8-Flash-Next-NVFP4 on 2x DGX Spark (GB10, sm_121)
 
-Serving `RadixArk/Qwen3.8-Flash-Next-NVFP4` with vLLM TP=2 across two DGX Sparks, and
+Serving `nvidia/Qwen3.8-Flash-Next-NVFP4` with vLLM TP=2 across two DGX Sparks, and
 measured like-for-like against the FP8 build of the same model on the same rig.
+The lane originally ran `RadixArk/Qwen3.8-Flash-Next-NVFP4`; the checkpoint was swapped
+to NVIDIA's for calibration/provenance reasons — both build layouts and the measured
+difference are in [Which NVFP4 checkpoint](#which-nvfp4-checkpoint-nvidias-not-the-community-one).
 
 **The checkpoint does not load in stock vLLM.** The fix is one line, and it is the main
 reason this repository exists. Everything else is measurement.
@@ -256,12 +259,13 @@ this comparison. Raw per instance results for both lanes are in `results/`.
 | Driver / CUDA | 580.173.02 / 13.0 |
 | Image | `vllm/vllm-openai:qwen38-flash-next` |
 | vLLM | `0.1.dev20073+g8e685d198` (not an upstream tag) |
-| Model | `RadixArk/Qwen3.8-Flash-Next-NVFP4`, 135,253,622,894 bytes, 419 files |
+| Model | `nvidia/Qwen3.8-Flash-Next-NVFP4`, 25 files, 123.6 GiB (single 50 GiB PLE/MTP blob) — LFS-sha256 verified; the earlier RadixArk figures are preserved in the checkpoint section |
 
 ## Reproducing
 
 ```bash
-# 1. verify the checkpoint against HuggingFace LFS sha256 before serving 135 GB
+# 1. verify the checkpoint against HuggingFace LFS sha256 before serving
+#    defaults to the NVIDIA checkpoint; override with QWEN38FN_REPO / QWEN38FN_LOCAL
 python3 scripts/verify-nvfp4.py
 
 # 2. patch the PLE gate, then bind-mount it (see scripts/serve-qwen38fn-nvfp4-vllm.sh)
@@ -298,6 +302,14 @@ engine flag is identical, which is what makes the comparison weights-only.
   `scripts/cache-warden.py` calls `posix_fadvise(POSIX_FADV_DONTNEED)` on files that have
   stopped growing. During the transfer it released 84 GB and held `MemAvailable` at about
   115 GB, at 314 MB/s. Stop it before serving so it does not add noise.
+* **Prefix caching stays on in this lane** — the launcher deliberately does not pass
+  `--no-enable-prefix-caching`. `scripts/needles.py` nonces every run, so its TTFTs are
+  cold, but ad-hoc requests against a warm server return warm TTFT (a repeat of a 96K
+  prompt measured 0.8-2.4 s against a cold 25-30 s here). For a cold-TTFT run launch with
+  `PREFIX_CACHE_ARG=--no-enable-prefix-caching`; default behavior is unchanged.
+* **Containers are named and kept** (same doctrine as the GLM playbook): the launchers
+  refuse to run when `$NAME` exists instead of `docker rm`-ing it, so pick a unique
+  `NAME` per launch. Dead containers are evidence; stop them, delete on your own schedule.
 
 ## Getting past 262K: YaRN to 1M needs two patches, not the documented flag
 

@@ -12,7 +12,7 @@ automatically -- you run the `.sh` by hand when you want to change models.
 | `switch-deepseekv4.sh` | DeepSeek-V4-Flash-0731 MXFP4 | anemll/dspark-vllm-gx10:0.1.1 | 8891 | b12x MXFP4 kernel, nvfp4_ds_mla KV, 1M; **spec off by default** |
 
 `switch-common.sh` holds the shared teardown (only the managed model containers are
-removed -- qdrant/postgres/webui/ollama are never touched), the memory-reclaim wait,
+stopped and kept (never removed) -- qdrant/postgres/webui/ollama are never touched), the memory-reclaim wait,
 and the health poll (`/health`, never `/v1/models`).
 
 **DeepSeek gotcha, learned the hard way.** The stock vLLM image (`pinned-dev403`) cannot

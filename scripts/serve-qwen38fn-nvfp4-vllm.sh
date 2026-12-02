@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Qwen3.8-Flash-Next-NVFP4 (RadixArk, modelopt W4A4) on 2x DGX Spark (GB10, sm_121), vLLM TP=2.
+# Qwen3.8-Flash-Next-NVFP4 (NVIDIA ModelOpt, modelopt W4A4) on 2x DGX Spark (GB10, sm_121), vLLM TP=2.
+# Originally served RadixArk's build; the NVIDIA checkpoint (same script, MODEL_DIR below) is the
+# lane default since the provenance swap -- see README, "Which NVFP4 checkpoint".
 #   spark-1: NODE_RANK=0 ./serve-qwen38fn-nvfp4-vllm.sh
 #   spark-2: NODE_RANK=1 ./serve-qwen38fn-nvfp4-vllm.sh
 #
@@ -14,7 +16,8 @@
 #    families wedge GB10), fabric NCCL env, poll /health never /v1/models.
 set -euo pipefail
 
-MODEL_DIR="${MODEL_DIR:-/data/models/qwen3.8-flash-next-nvfp4}"
+# default = the served NVIDIA checkpoint (RadixArk path: /data/models/qwen3.8-flash-next-nvfp4)
+MODEL_DIR="${MODEL_DIR:-/data/models/qwen38fn-nvfp4-nvidia}"
 IMAGE="${IMAGE:-vllm/vllm-openai:qwen38-flash-next}"
 NAME="${NAME:-qwen38fn-nvfp4-vllm}"
 PORT="${PORT:-8892}"
@@ -41,6 +44,7 @@ NATIVE_LEN="${NATIVE_LEN:-262144}"      # model native window, the YaRN baseline
 YARN_CFG="${YARN_CFG:-$HOME/patches/qwen38fn-nvfp4-config-yarn.json}"  # per-checkpoint patched config
 MTP_FIX="${MTP_FIX:-0}"                 # 1 mounts the ported vLLM PR 55513 (block FP8 MTP)
 QSA_FP8="${QSA_FP8:-0}"                 # 1 widens the QSA kv-dtype gate to allow fp8 (EXPERIMENTAL)
+PREFIX_CACHE_ARG="${PREFIX_CACHE_ARG:-}"   # default = recipe behavior (prefix caching on); set --no-enable-prefix-caching for cold TTFT runs
 GEN_TEMP="${GEN_TEMP:-1.0}"             # Qwen model card, thinking mode
 GEN_TOP_P="${GEN_TOP_P:-0.95}"
 GEN_TOP_K="${GEN_TOP_K:-20}"
@@ -75,7 +79,8 @@ case "$NODE_RANK" in
   1) HOST_IP=192.168.101.15 ;;
 esac
 
-docker rm -f "$NAME" >/dev/null 2>&1 || true
+# named + kept containers (owner rule, mirrors the GLM playbook): never rm; refuse if the NAME exists.
+docker inspect "$NAME" >/dev/null 2>&1 && { echo "container $NAME exists - refusing (never rm); pick a unique NAME"; exit 1; }
 
 CMD="vllm serve /model \
   --served-model-name qwen3.8-flash-next-nvfp4 \
@@ -87,6 +92,7 @@ CMD="vllm serve /model \
   --max-num-seqs $MAX_NUM_SEQS \
   --kv-cache-dtype $KV_DTYPE \
   --enforce-eager \
+  $PREFIX_CACHE_ARG \
   --reasoning-parser qwen3 \
   --enable-auto-tool-choice --tool-call-parser $TOOL_PARSER \
   --distributed-executor-backend mp \

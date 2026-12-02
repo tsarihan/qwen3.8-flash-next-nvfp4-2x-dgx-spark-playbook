@@ -13,22 +13,33 @@ mkdir -p "$R"
 
 say(){ echo "[$(date +%H:%M:%S)] $*" | tee -a "$LOG"; }
 mem_gib(){ ssh -o BatchMode=yes -o ConnectTimeout=8 "$1" 'awk "/MemAvailable/{printf \"%d\", \$2/1024/1024}" /proc/meminfo' 2>/dev/null; }
+
+# Each config gets its own container name (qwen38fn-nvidia-<stamp>) and the container is
+# KEPT: teardown stops only, never removes (named+kept containers, same rule as serve).
+# Run `docker inspect qwen38fn-nvidia-*` afterwards for dead-container evidence.
 teardown(){
-  ssh -o BatchMode=yes -o ConnectTimeout=10 $S1 'docker rm -f qwen38fn-nvidia >/dev/null 2>&1; pkill -f "[m]emsample.sh"' 2>/dev/null
-  ssh -o BatchMode=yes -o ConnectTimeout=10 $S2 'docker rm -f qwen38fn-nvidia >/dev/null 2>&1; pkill -f "[m]emsample.sh"' 2>/dev/null
+  local c="${1:-}"
+  for S in "$S1" "$S2"; do
+    if [ -n "$c" ]; then
+      ssh -o BatchMode=yes -o ConnectTimeout=10 $S "docker stop -t 60 $c >/dev/null 2>&1; pkill -f \"[m]emsample.sh\"" 2>/dev/null
+    else
+      ssh -o BatchMode=yes -o ConnectTimeout=10 $S 'pkill -f "[m]emsample.sh"' 2>/dev/null
+    fi
+  done
   sleep 8
 }
 
 # run_cfg <name> <spec> <mtpk> <mtpfix> <kv> <yarn> <maxlen> <seqs> <qsafp8>
 run_cfg(){
   local name="$1" spec="$2" mtpk="$3" mtpfix="$4" kv="$5" yarn="$6" maxlen="$7" seqs="$8" qsafp8="${9:-0}"
+  local CTR="qwen38fn-nvidia-$(date +%m%d-%H%M%S)"
   say "=== $name | spec=$spec/$mtpk mtpfix=$mtpfix kv=$kv qsafp8=$qsafp8 yarn=$yarn len=$maxlen seqs=$seqs ==="
-  teardown
-  local E="MAX_NUM_SEQS=$seqs YARN=$yarn YARN_FACTOR=4.0 MAX_MODEL_LEN=$maxlen GPU_UTIL=0.85 KV_DTYPE=$kv PORT=8892 SPEC=$spec MTP_K=$mtpk MTP_FIX=$mtpfix QSA_FP8=$qsafp8 MODEL_DIR=/data/models/qwen38fn-nvfp4-nvidia YARN_CFG=\$HOME/patches/qwen38fn-nvidia-config-yarn.json NAME=qwen38fn-nvidia"
+  teardown "$CTR"
+  local E="MAX_NUM_SEQS=$seqs YARN=$yarn YARN_FACTOR=4.0 MAX_MODEL_LEN=$maxlen GPU_UTIL=0.85 KV_DTYPE=$kv PORT=8892 SPEC=$spec MTP_K=$mtpk MTP_FIX=$mtpfix QSA_FP8=$qsafp8 MODEL_DIR=/data/models/qwen38fn-nvfp4-nvidia YARN_CFG=\$HOME/patches/qwen38fn-nvidia-config-yarn.json NAME=$CTR"
   ssh -o BatchMode=yes $S1 "cd ~ && NODE_RANK=0 $E ./serve-qwen38fn-nvfp4-vllm.sh" >/dev/null 2>&1
   sleep 5
   ssh -o BatchMode=yes $S2 "cd ~ && NODE_RANK=1 $E ./serve-qwen38fn-nvfp4-vllm.sh" >/dev/null 2>&1
-  ssh -o BatchMode=yes $S1 'setsid nohup ~/memsample.sh qwen38fn-nvidia ~/memcurve-matrix.log >/dev/null 2>&1 </dev/null & disown' 2>/dev/null
+  ssh -o BatchMode=yes $S1 "setsid nohup ~/memsample.sh $CTR ~/memcurve-matrix.log >/dev/null 2>&1 </dev/null & disown" 2>/dev/null
 
   local ok=0
   for i in $(seq 1 60); do
@@ -36,19 +47,19 @@ run_cfg(){
     [ "$c" = "200" ] && { ok=1; break; }
     local m1=$(mem_gib $S1) m2=$(mem_gib $S2)
     if [ -n "$m1" ] && [ "$m1" -lt "$MEM_FLOOR_GIB" ] 2>/dev/null; then
-      say "$name ABORT low mem spark-1 ${m1}GiB"; echo "$name|ABORT_LOWMEM|spark1=${m1}" >> "$R/summary.txt"; teardown; return; fi
+      say "$name ABORT low mem spark-1 ${m1}GiB"; echo "$name|ABORT_LOWMEM|spark1=${m1}" >> "$R/summary.txt"; teardown "$CTR"; return; fi
     if [ -n "$m2" ] && [ "$m2" -lt "$MEM_FLOOR_GIB" ] 2>/dev/null; then
-      say "$name ABORT low mem spark-2 ${m2}GiB"; echo "$name|ABORT_LOWMEM|spark2=${m2}" >> "$R/summary.txt"; teardown; return; fi
-    local alive=$(ssh -o BatchMode=yes -o ConnectTimeout=8 $S1 'docker ps --format "{{.Names}}"|grep -qx qwen38fn-nvidia && echo Y || echo N' 2>/dev/null)
+      say "$name ABORT low mem spark-2 ${m2}GiB"; echo "$name|ABORT_LOWMEM|spark2=${m2}" >> "$R/summary.txt"; teardown "$CTR"; return; fi
+    local alive=$(ssh -o BatchMode=yes -o ConnectTimeout=8 $S1 "docker ps --format '{{.Names}}'|grep -qx $CTR && echo Y || echo N" 2>/dev/null)
     if [ "$alive" = "N" ]; then
-      local err=$(ssh -o BatchMode=yes $S1 'docker logs qwen38fn-nvidia 2>&1|grep -iE "Error|Exception"|grep -viE "min_frames|max_frames|use_fast|deprecated"|tail -1|cut -c1-150' 2>/dev/null)
-      say "$name FAIL_START: $err"; echo "$name|FAIL_START|$err" >> "$R/summary.txt"; teardown; return; fi
+      local err=$(ssh -o BatchMode=yes $S1 "docker logs $CTR 2>&1|grep -iE 'Error|Exception'|grep -viE 'min_frames|max_frames|use_fast|deprecated'|tail -1|cut -c1-150" 2>/dev/null)
+      say "$name FAIL_START: $err"; echo "$name|FAIL_START|$err" >> "$R/summary.txt"; teardown "$CTR"; return; fi
     sleep 20
   done
-  [ "$ok" = "1" ] || { say "$name TIMEOUT"; echo "$name|TIMEOUT|" >> "$R/summary.txt"; teardown; return; }
+  [ "$ok" = "1" ] || { say "$name TIMEOUT"; echo "$name|TIMEOUT|" >> "$R/summary.txt"; teardown "$CTR"; return; }
 
-  local kvline=$(ssh -o BatchMode=yes $S1 'docker logs qwen38fn-nvidia 2>&1|grep -oE "GPU KV cache size: [0-9,]+ tokens, Maximum concurrency for [0-9,]+ tokens per request: [0-9.]+x"|tail -1' 2>/dev/null)
-  local loadline=$(ssh -o BatchMode=yes $S1 'docker logs qwen38fn-nvidia 2>&1|grep -oE "Model loading took [0-9.]+ GiB memory and [0-9.]+ seconds"|tail -1' 2>/dev/null)
+  local kvline=$(ssh -o BatchMode=yes $S1 "docker logs $CTR 2>&1|grep -oE 'GPU KV cache size: [0-9,]+ tokens, Maximum concurrency for [0-9,]+ tokens per request: [0-9.]+x'|tail -1" 2>/dev/null)
+  local loadline=$(ssh -o BatchMode=yes $S1 "docker logs $CTR 2>&1|grep -oE 'Model loading took [0-9.]+ GiB memory and [0-9.]+ seconds'|tail -1" 2>/dev/null)
   say "$name UP | $kvline | $loadline"
 
   python3 ~/sweep.py --base-url "$BASE" --model "$MODEL" --concurrency 1,4,16 --max-tokens 512 \
@@ -75,5 +86,5 @@ if ni:
 print("%s|OK|%s"%(name,json.dumps(row)))
 PYEOF
   say "$name DONE"
-  teardown
+  teardown "$CTR"
 }
