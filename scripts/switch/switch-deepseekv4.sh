@@ -11,7 +11,8 @@
 #
 # The NVFP4 transcode is not on the nodes; MXFP4 is DeepSeek's own publish.
 cd "$(dirname "$0")" && source ./switch-common.sh
-ENV="NAME=dsv4-anemll SPEC_DECODE=${SPEC_DECODE:-off} VLLM_USE_B12X_MOE=1"
+STAMP=$(date +%m%d-%H%M%S)   # unique NAME per launch (launchers keep containers and refuse existing names)
+ENV="NAME=dsv4-anemll-$STAMP SPEC_DECODE=${SPEC_DECODE:-off} VLLM_USE_B12X_MOE=1"
 say "########## SWITCH -> DeepSeek-V4-Flash-0731 MXFP4 (anemll b12x, spec=${SPEC_DECODE:-off}, 1M) ##########"
 teardown
 launch "$ENV" serve-anemll-mxfp4.sh 8891 && served_note deepseek-v4-flash-0731 8891
